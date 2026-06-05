@@ -1,0 +1,748 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  password         String?
+  name             String?
+  role             String    @default("CLIENT")
+  instructorId     String?
+  resetToken       String?
+  resetTokenExpiry DateTime?
+  termsAcceptedAt  DateTime?
+  termsVersion     String?
+  ageDeclaration   Boolean   @default(false)
+  // Email verification
+  emailVerified        Boolean   @default(false)
+  emailVerifiedAt      DateTime?
+  verificationToken    String?
+  verificationTokenExpiry DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  clients     Client[]
+  wallet      ClientWallet?
+  instructor  Instructor?
+  staffMember StaffMember?
+}
+
+model Client {
+  id                    String     @id @default(cuid())
+  userId                String?
+  user                  User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  instructorId          String
+  instructor            Instructor @relation(fields: [instructorId], references: [id])
+  name                  String
+  email                 String
+  phone                 String
+  preferredInstructorId String?
+  defaultPickupAddress  String?
+  defaultPickupLat      Float?
+  defaultPickupLng      Float?
+  notes                 String?
+  bookings              Booking[]
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+}
+
+model Instructor {
+  id                   String  @id @default(cuid())
+  userId               String? @unique
+  user                 User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name                 String
+  phone                String
+  hourlyRate           Float
+  serviceAreas         String?
+  copilotAgentEndpoint String?
+  bio                  String?
+  carMake              String?
+  carModel             String?
+  carYear              String?
+  vehicleTypes         String?
+  languages            String?
+  baseAddress          String?
+  baseAddressLat       Float?   // alias: baseLatitude
+  baseAddressLng       Float?   // alias: baseLongitude
+  baseLatitude         Float?
+  baseLongitude        Float?
+  serviceRadiusKm      Float?
+  isActive             Boolean @default(true)
+  isVerified           Boolean @default(false)
+  isFeatured           Boolean @default(false)
+  averageRating        Float?
+  totalReviews         Int     @default(0)
+
+  subscriptionTier          String    @default("BASIC")
+  subscriptionStatus        String    @default("TRIAL")
+  trialEndsAt               DateTime?
+  customSlug                String?   // PRO+: slug.drivebook.com.au
+  customDomain              String?   // Studio+: full custom domain (e.g. bookings.yourdomain.com.au)
+  domainVerified            Boolean   @default(false)
+  domainVerifiedAt          DateTime?
+  brandedBookingPage        Boolean   @default(false)
+  brandLogo                 String?
+  brandColorPrimary         String?
+  brandColorSecondary       String?
+  showBrandingOnBookingPage Boolean   @default(false)
+  maxInstructors            Int       @default(1)
+  stripeCustomerId          String?
+  stripeAccountId           String?
+
+  licenseNumber          String?
+  insuranceNumber        String?
+  licenseImageFront      String?
+  licenseImageBack       String?
+  insurancePolicyDoc     String?
+  policeCheckDoc         String?
+  wwcCheckDoc            String?
+  photoIdDoc             String?
+  certificationDoc       String?
+  vehicleRegistrationDoc String?
+  profileImage           String?
+  carImage               String?
+  documentsVerified      Boolean   @default(false)
+  documentsVerifiedAt    DateTime?
+  licenseExpiry          DateTime?
+  insuranceExpiry        DateTime?
+  policeCheckExpiry      DateTime?
+  wwcCheckExpiry         DateTime?
+  approvalStatus         String    @default("PENDING")
+
+  workingHours         Json?
+  policyExceptionCount Int     @default(0)
+  allowedDurations     Json?
+  bookingBufferMinutes Int?
+  enableTravelTime     Boolean @default(false)
+  travelTimeMinutes    Int?
+  lessonPackages       Json?
+  // FIX #14: Self-service booking pause toggle.
+  // Instructors can pause new bookings without contacting admin or letting
+  // their subscription lapse. Defaults to true (accepting bookings).
+  acceptingBookings    Boolean @default(true)
+
+  payoutMethod       String    @default("stripe_connect")
+  payoutHold         Boolean   @default(false)   // true when a chargeback is open — blocks buildPayout
+  payoutHoldReason   String?                     // set by handleDisputeOpened, cleared on win/resolution
+  // Stripe Connect onboarding state — populated by account.updated webhook
+  chargesEnabled     Boolean   @default(false)   // true when instructor can accept charges (onboarding complete)
+  payoutsEnabled     Boolean   @default(false)   // true when instructor can receive payouts (bank linked)
+  bankBsb            String?
+  bankAccount        String?
+  bankAccountName    String?
+  abn                String?
+  abnVerified        Boolean   @default(false)
+  abnStatus          String?
+  abnEntityName      String?
+  abnVerifiedAt      DateTime?
+  abnVerifiedBy      String?
+  gstRegistered      Boolean   @default(false)
+  withholdingTaxRate Float     @default(47)
+
+  syncGoogleCalendar Boolean   @default(false)
+  googleAccessToken  String?
+  googleRefreshToken String?
+  googleTokenExpiry  DateTime?
+  googleCalendarId   String?
+  calendarBufferMode String?
+
+  whatsapp        String?
+  instagram       String?
+  facebook        String?
+  yearsExperience Int?
+
+  // PDA / Driving Test Package â€” instructor-controlled
+  offersTestPackage    Boolean  @default(false)
+  testPackagePrice     Float?
+  testPackageDuration  Int?     // minutes
+  testPackageIncludes  Json?    // string[]
+
+  bookings      Booking[]
+  clients       Client[]
+  subscriptions Subscription[]
+  expenses      InstructorExpense[]
+}
+
+model InstructorExpense {
+  id           String     @id @default(cuid())
+  instructor   Instructor @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+  instructorId String
+  date         DateTime
+  category     String     // FUEL_VEHICLE | INSURANCE | TRAINING | EQUIPMENT | SUBSCRIPTION | OTHER
+  description  String
+  amount       Float
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+}
+
+// Scheduled commission rate changes â€” admin sets a future effective date
+// Cron applies the change on effectiveDate and notifies all instructors
+model PlatformRateChange {
+  id              String    @id @default(cuid())
+  tier            String    // BASIC | PRO | STUDIO | BUSINESS | ALL
+  field           String    // basicCommissionRate | proCommissionRate | businessCommissionRate
+  currentRate     Float
+  newRate         Float
+  effectiveDate   DateTime
+  reason          String    // shown to instructors in the notification
+  status          String    @default("PENDING") // PENDING | APPLIED | CANCELLED
+  notifiedAt      DateTime?
+  appliedAt       DateTime?
+  createdBy       String
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model Booking {
+  id                    String     @id @default(cuid())
+  instructor            Instructor @relation(fields: [instructorId], references: [id])
+  instructorId          String
+  client                Client?    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  clientId              String?
+  clientName            String?
+  clientPhone           String?
+  bookingType           String?
+  status                String     @default("PENDING")
+  startTime             DateTime?
+  endTime               DateTime?
+  duration              Float?
+  price                 Float      @default(0)
+  platformFee           Float      @default(0)
+  instructorPayout      Float      @default(0)
+  commissionRate        Float      @default(0)
+  isPaid                Boolean    @default(false)
+  paidAt                DateTime?
+  paymentCaptured       Boolean    @default(false)
+  paymentCapturedAt     DateTime?
+  paymentIntentId       String?
+  paymentToken          String?    // cryptographically random token for secure payment link â€” required to access payment page
+  pickupAddress         String?
+  pickupLatitude        Float?
+  pickupLongitude       Float?
+  dropoffAddress        String?
+  dropoffLatitude       Float?
+  dropoffLongitude      Float?
+  notes                 String?
+  isFirstBooking        Boolean    @default(false)
+  isPackageBooking      Boolean    @default(false)
+  parentBookingId       String?
+  packageHours          Float?
+  packageHoursUsed      Float      @default(0)
+  packageHoursRemaining Float?
+  packageTotalPaid      Float?
+  packageExpiryDate     DateTime?
+  packageStatus         String?
+  lockedHourlyRate      Float?     // Rate at time of package purchase â€” never changes
+  lockedDiscountPct     Float?     // Discount % at time of package purchase â€” never changes
+  createdBy             String?
+  originalStartTime     DateTime?
+  isNonRefundable       Boolean    @default(false)
+  rescheduledFrom       Json?
+  rescheduleCount       Int        @default(0)
+  deletedAt             DateTime?
+  deletedBy             String?
+  cancelledAt           DateTime?  // when the booking was cancelled
+  noShowParty           String?
+  googleCalendarEventId String?
+  lessonFeedback        Int[]      @default([])
+  instructorNotes       String?
+  feedbackGivenAt       DateTime?
+  studentStrengths      Int[]      @default([])
+  focusAreas            Int[]      @default([])
+  performanceScore      Int?
+  clientRating          Int?
+  clientReview          String?
+  reviewGivenAt         DateTime?
+  // Check-in / Check-out tracking
+  checkInTime           DateTime?
+  checkInLocation       String?
+  checkInBy             String?    // 'instructor' | 'client'
+  checkInPhoto          String?
+  checkOutTime          DateTime?
+  checkOutLocation      String?
+  checkOutBy            String?    // 'instructor' | 'client'
+  checkOutPhoto         String?
+  actualDuration        Int?       // minutes
+  smsCheckOutSent       Boolean    @default(false)
+  source                String     @default("platform") // 'platform' | 'offline'
+  offlinePaymentMethod  String?    // 'cash' | 'bank_transfer' | 'other'
+  offlineAmountPaid     Float?     // instructor's record only â€” not platform revenue
+  clientEmail           String?    // stored for offline bookings â€” used for email reminders
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+
+  transactions Transaction[]
+}
+
+model Transaction {
+  id                    String   @id @default(cuid())
+  bookingId             String?
+  booking               Booking? @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  instructorId          String
+  type                  String
+  amount                Float
+  platformFee           Float    @default(0)
+  instructorPayout      Float    @default(0)
+  commissionRate        Float    @default(0)
+  status                String   @default("PENDING")
+  description           String?
+  stripePaymentIntentId String?
+  stripeChargeId        String?
+  stripeTransferId      String?
+  taxWithheld           Float    @default(0)
+  gstAmount             Float    @default(0)
+  metadata              Json?
+  resolutionGroupId     String?
+  resolutionStatus      String?
+  processedAt           DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  payoutTransactions PayoutTransaction[]
+}
+
+model ClientWallet {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  balance   Float    @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+  id          String       @id @default(cuid())
+  walletId    String
+  wallet      ClientWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  amount      Float
+  type        String
+  description String?
+  status      String       @default("PENDING")
+  metadata    Json?        // optional: stripe fee tracking, admin notes, etc.
+  bookingId   String?      // set when this transaction is tied to a specific booking (e.g. reschedule debit/credit)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+}
+
+model Message {
+  id           String   @id @default(cuid())
+  callerNumber String
+  callerName   String?
+  message      String
+  timestamp    DateTime @default(now())
+  status       String
+}
+
+model Subscription {
+  id                   String     @id @default(cuid())
+  instructorId         String
+  instructor           Instructor @relation(fields: [instructorId], references: [id], onDelete: Cascade)
+  tier                 String
+  status               String     @default("ACTIVE")
+  billingCycle         String     @default("monthly")
+  monthlyAmount        Float
+  stripeSubscriptionId String?
+  stripeCustomerId     String?
+  currentPeriodStart   DateTime
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean    @default(false)
+  trialEndsAt          DateTime?
+  cancelledAt          DateTime?
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean  @default(false)
+  metadata  Json?
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  action       String
+  actorId      String
+  actorRole    String
+  targetType   String
+  targetId     String
+  ipAddress    String?
+  userAgent    String?
+  metadata     Json?
+  success      Boolean  @default(true)
+  errorMessage String?
+  createdAt    DateTime @default(now())
+}
+
+model Payout {
+  id               String    @id @default(cuid())
+  instructorId     String
+  status           String    @default("PENDING")
+  grossAmount      Float
+  taxWithheld      Float     @default(0)
+  gstAmount        Float     @default(0)
+  netAmount        Float
+  payoutMethod     String
+  stripeAccountId  String?
+  stripeTransferId String?
+  bankReference    String?
+  sentAt           DateTime?
+  sentBy           String?
+  confirmedAt      DateTime?
+  confirmedBy      String?
+  idempotencyKey   String    @unique
+  failureReason    String?
+  holdReason       String?
+  retryCount       Int       @default(0)
+  approvedBy       String?
+  approvedAt       DateTime?
+  paidAt           DateTime?
+  payoutRef        String    @unique
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  transactions PayoutTransaction[]
+}
+
+model PayoutTransaction {
+  id            String      @id @default(cuid())
+  payoutId      String
+  payout        Payout      @relation(fields: [payoutId], references: [id], onDelete: Cascade)
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+}
+
+model PlatformLedger {
+  id               String   @id @default(cuid())
+  key              String   @unique @default("default")
+  totalCollected   Float    @default(0)
+  totalReserved    Float    @default(0)
+  totalPaidOut     Float    @default(0)
+  totalRefunded    Float    @default(0)
+  totalTaxWithheld Float    @default(0)
+  updatedAt        DateTime @updatedAt
+}
+
+model LedgerEntry {
+  id            String   @id @default(cuid())
+  type          String
+  amount        Float
+  currency      String   @default("AUD")
+  referenceId   String
+  referenceType String
+  instructorId  String?
+  description   String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+}
+
+model WebhookEvent {
+  id             String   @id @default(cuid())
+  idempotencyKey String   @unique
+  eventType      String
+  stripeEventId  String
+  metadata       Json?
+  processedAt    DateTime @default(now())
+}
+
+model PlatformSettings {
+  id                          String   @id @default(cuid())
+  key                         String   @unique @default("default")
+  basicCommissionRate         Float    @default(15)
+  proCommissionRate           Float    @default(12)
+  businessCommissionRate      Float    @default(10)
+  basicNewStudentBonus        Float    @default(8)
+  proNewStudentBonus          Float    @default(10)
+  businessNewStudentBonus     Float    @default(12)
+  platformFeePercentage       Float    @default(3.6)
+  package6Discount            Float    @default(5)
+  package10Discount           Float    @default(10)
+  package15Discount           Float    @default(12)
+  discountPaidBy              String   @default("shared")
+  drivingTestPackagePrice     Float    @default(225)
+  cancellationFee             Float    @default(0)
+  lateCancellationWindowHours Float    @default(24)
+  noShowPenaltyAmount         Float    @default(0)
+  walletTopUpMin              Float    @default(10)
+  walletTopUpMax              Float    @default(500)
+  gstEnabled                  Boolean  @default(true)
+  gstRate                     Float    @default(10)
+  withholdingTaxRate          Float    @default(47)
+  peakSurchargeEnabled        Boolean  @default(false)
+  peakSurchargePercent        Float    @default(0)
+  updatedAt                   DateTime @updatedAt
+  updatedBy                   String?
+}
+
+model ReconciliationReport {
+  id               String    @id @default(cuid())
+  startedAt        DateTime  @default(now())
+  completedAt      DateTime?
+  status           String
+  windowStart      DateTime
+  windowEnd        DateTime
+  paymentsChecked  Int       @default(0)
+  missingPayments  Int       @default(0)
+  transfersChecked Int       @default(0)
+  missingTransfers Int       @default(0)
+  stuckPayouts     Int       @default(0)
+  metadata         Json?
+  createdAt        DateTime  @default(now())
+}
+
+model AvailabilityException {
+  id           String   @id @default(cuid())
+  instructorId String
+  label        String?  // e.g. "Cash lesson - John", "Holiday", "Personal"
+  reason       String?  // internal reason code: 'google_calendar_event' | 'pda_test' | etc.
+  exceptionDate DateTime
+  startTime    String   // "HH:mm"
+  endTime      String   // "HH:mm"
+  allDay       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([instructorId, exceptionDate])
+}
+
+model LearningContent {
+  id           String   @id @default(cuid())
+  title        String
+  description  String
+  tipText      String
+  videoUrl     String?
+  thumbnailUrl String?
+  category     String
+  difficulty   String   @default("basic")
+  pdaCodes     Int[]    @default([])
+  durationSec  Int?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model TestCentre {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  address   String
+  suburb    String
+  state     String   @default("WA")
+  region    String?
+  lat       Float?
+  lng       Float?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Idempotency deduplication for booking creation.
+// Stores the first successful response for each Idempotency-Key so retries
+// (browser double-click, Twilio retry, network timeout, AI retry) return the
+// same response without creating a duplicate booking.
+// Keys are scoped per email to prevent cross-account collisions.
+// Cleanup: keys older than 24 hours are purged by the cleanup cron.
+model BookingIdempotencyKey {
+  key         String   @id                  // raw Idempotency-Key header value
+  email       String                        // account holder email â€” scope guard
+  bookingId   String                        // booking created for this key
+  response    Json                          // full response body to replay on retry
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])                      // for efficient cleanup cron query
+  @@index([email])                          // for cross-account collision check
+}
+
+// Cron health tracking — each cron pings this table on completion.
+// The health-check cron reads it and alerts if any job has not run recently.
+model CronHealth {
+  id          String    @id @default(cuid())
+  jobName     String    @unique            // e.g. "cleanup-expired-bookings"
+  lastRunAt   DateTime                     // when the job last completed successfully
+  lastStatus  String    @default("OK")    // OK | FAILED
+  lastError   String?                     // error message if FAILED
+  runCount    Int       @default(0)
+  updatedAt   DateTime  @updatedAt
+
+  @@index([jobName])
+}
+
+// Sprint A: Stripe dispute tracking
+// Persists dispute state so we can freeze payouts, track outcomes, and
+// recover losses via the ADJUSTMENT system already in payout-service.
+model StripeDispute {
+  id                  String    @id @default(cuid())
+  stripeDisputeId     String    @unique          // dp_xxx from Stripe
+  stripeChargeId      String                     // ch_xxx
+  stripePaymentIntentId String?                  // pi_xxx — for booking lookup
+  bookingId           String?                    // resolved from PI metadata
+  instructorId        String?                    // resolved from booking
+  amount              Float                      // disputed amount in AUD
+  currency            String    @default("AUD")
+  reason              String                     // fraud | duplicate | product_not_received | etc.
+  status              String                     // warning_needs_response | needs_response | under_review | won | lost | charge_refunded
+  payoutFrozen        Boolean   @default(false)  // true when we hold the instructor's next payout
+  adjustmentCreated   Boolean   @default(false)  // true when ADJUSTMENT ledger entry written (lost disputes)
+  resolvedAt          DateTime?
+  metadata            Json?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([bookingId])
+  @@index([instructorId])
+  @@index([stripePaymentIntentId])
+}
+
+// Staff member — platform operators who handle tasks, support, and governance.
+// Linked 1:1 to a User account (role = STAFF | ADMIN | SUPER_ADMIN).
+model StaffMember {
+  id                     String   @id @default(cuid())
+  userId                 String   @unique
+  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name                   String
+  email                  String   @unique
+  department             String   // FINANCIAL | TECHNICAL | SUPPORT
+  isActive               Boolean  @default(true)
+  isSupervisor           Boolean  @default(false)
+
+  // Workload tracking
+  currentLoad            Int      @default(0)   // active tasks assigned
+  maxCapacity            Int      @default(10)  // max concurrent tasks
+  tasksCompleted         Int      @default(0)
+  avgResolutionTimeHours Float?
+  satisfactionScore      Float?
+  skills                 Json?    // string[]
+
+  // Permissions
+  canApproveRefunds      Boolean  @default(false)
+  canOverridePolicy      Boolean  @default(false)
+  canAccessFinancials    Boolean  @default(false)
+  maxRefundAmount        Float    @default(100)  // max refund without supervisor approval
+
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  assignedTasks  Task[]      @relation("AssignedTasks")
+  taskNotes      TaskNote[]
+
+  @@index([department, isActive])
+}
+
+// Task — a work item for staff to action (support, financial, technical).
+// Created automatically by fraud detection, dispute webhook, document expiry cron, etc.
+model Task {
+  id           String   @id @default(cuid())
+  type         String   // REFUND_REQUEST | PAYMENT_DISPUTE | COMPLAINT | BOOKING_ISSUE | DOCUMENT_EXPIRY | CALENDAR_SYNC_ERROR | OTHER
+  category     String   // FINANCIAL | TECHNICAL | SUPPORT
+  priority     String   // URGENT | HIGH | NORMAL | LOW
+  status       String   @default("OPEN") // OPEN | ASSIGNED | IN_PROGRESS | WAITING_RESPONSE | ESCALATED | RESOLVED | CLOSED
+
+  title        String
+  description  String
+
+  // Linked entities (optional — not all tasks relate to every entity)
+  instructorId String?
+  clientId     String?
+  bookingId    String?
+  userId       String?
+
+  // Contact info (for external/guest contacts)
+  contactName  String?
+  contactEmail String?
+  contactPhone String?
+
+  // Assignment
+  assignedToId String?
+  assignedTo   StaffMember? @relation("AssignedTasks", fields: [assignedToId], references: [id])
+  assignedAt   DateTime?
+  autoAssigned Boolean      @default(false)
+  dueDate      DateTime?
+
+  // Financial
+  financialAmount Float?
+  financialImpact Json?
+  requiresApproval Boolean @default(false)
+
+  // SLA tracking
+  firstResponseAt     DateTime?
+  slaBreached         Boolean   @default(false)
+  slaBreachReason     String?
+  resolutionTimeHours Float?
+
+  // Escalation
+  escalatedAt      DateTime?
+  escalatedTo      String?
+  escalationReason String?
+  escalationCount  Int       @default(0)
+  autoEscalated    Boolean   @default(false)
+
+  // Closure
+  resolution          String?
+  resolvedAt          DateTime?
+  resolvedBy          String?
+  closedAt            DateTime?
+  closedBy            String?
+  linkedEntityVerified Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  notes TaskNote[]
+
+  @@index([status, priority])
+  @@index([instructorId])
+  @@index([bookingId])
+  @@index([assignedToId])
+}
+
+// TaskNote — internal notes and attachments on a task.
+model TaskNote {
+  id          String      @id @default(cuid())
+  taskId      String
+  task        Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  staffId     String
+  staff       StaffMember @relation(fields: [staffId], references: [id])
+  note        String
+  isInternal  Boolean     @default(true)
+  attachments Json?       // string[] — URLs to uploaded attachments
+  createdAt   DateTime    @default(now())
+
+  @@index([taskId])
+}
+
+// FinancialLedger — double-entry accounting ledger (append-only).
+// Every booking payment, payout, refund, and adjustment creates entries here.
+// NEVER update or delete rows — immutable audit trail.
+model FinancialLedger {
+  id              String   @id @default(cuid())
+  debitAccount    String   // e.g. PLATFORM_ESCROW:platform
+  creditAccount   String   // e.g. CLIENT_WALLET:userId
+  amount          Float
+  description     String
+  idempotencyKey  String   @unique  // prevents double-entries on retry
+  bookingId       String?
+  transactionId   String?
+  payoutId        String?
+  userId          String?
+  instructorId    String?
+  metadata        Json?
+  createdBy       String   @default("SYSTEM")
+  createdAt       DateTime @default(now())
+
+  @@index([bookingId])
+  @@index([instructorId])
+  @@index([userId])
+  @@index([createdAt])
+}

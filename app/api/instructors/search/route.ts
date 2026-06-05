@@ -1,0 +1,216 @@
+// @ts-nocheck
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { geocode, distanceKm } from '@/lib/services/geocode';
+
+export const dynamic = 'force-dynamic';
+
+const DEFAULT_RADIUS_KM = 20; // fallback if instructor hasn't set their radius
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const location = searchParams.get('location') || '';
+    const nameQuery = searchParams.get('name') || '';
+    const languageFilter = searchParams.get('language') || '';
+    const vehicleTypeFilter = searchParams.get('vehicleType') || '';
+    // ?admin=true — skip approved-only filter, return extra fields
+    // SECURITY: Only allow admin bypass if the request comes from an authenticated admin
+    // This is a server-side API route — we check the session here
+    const adminParam = searchParams.get('admin') === 'true';
+    let isAdmin = false;
+    if (adminParam) {
+      const { getServerSession } = await import('next-auth');
+      const { authOptions } = await import('@/lib/auth');
+      const session = await getServerSession(authOptions);
+      isAdmin = session?.user?.role === 'ADMIN' || session?.user?.role === 'SUPER_ADMIN';
+    }
+    // Pagination
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
+    const limit = Math.min(50, Math.max(1, parseInt(searchParams.get('limit') || '20', 10)));
+
+    if (!location && !nameQuery) {
+      return NextResponse.json({ error: 'Provide location or name' }, { status: 400 });
+    }
+
+    // Fetch all approved, active instructors with active subscriptions
+    // Expired/cancelled/past-due instructors are hidden from public search
+    const now = new Date();
+    const instructors = await prisma.instructor.findMany({
+      where: isAdmin ? {} : {
+        approvalStatus: 'APPROVED',
+        isActive: true,
+        OR: [
+          { subscriptionStatus: 'ACTIVE' },
+          // TRIAL: only include if trial hasn't expired
+          {
+            subscriptionStatus: 'TRIAL',
+            trialEndsAt: { gt: now },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        name: true,
+        profileImage: true,
+        carImage: true,
+        carMake: true,
+        carModel: true,
+        carYear: true,
+        hourlyRate: true,
+        vehicleTypes: true,
+        languages: true,
+        averageRating: true,
+        totalReviews: true,
+        bio: true,
+        serviceAreas: true,
+        baseAddress: true,
+        serviceRadiusKm: true,
+        lessonPackages: true,
+        _count: { select: { bookings: true } },
+      },
+    });
+
+    // --- Name-only search (no geocoding needed) ---
+    if (nameQuery && !location) {
+      const nl = nameQuery.toLowerCase();
+      let matched = instructors.filter(i => i.name.toLowerCase().includes(nl));
+      // Apply optional language/vehicleType filters
+      if (languageFilter) {
+        const lf = languageFilter.toLowerCase();
+        matched = matched.filter(i => i.languages?.toLowerCase().includes(lf));
+      }
+      if (vehicleTypeFilter) {
+        const vf = vehicleTypeFilter.toUpperCase();
+        matched = matched.filter(i => i.vehicleTypes?.toUpperCase().includes(vf));
+      }
+      const total = matched.length;
+      const paginated = matched.slice((page - 1) * limit, page * limit);
+      return NextResponse.json({
+        instructors: format(paginated, null),
+        count: paginated.length,
+        total,
+        page,
+        totalPages: Math.ceil(total / limit),
+      });
+    }
+
+    // --- Location / radius search ---
+    // 1. Geocode the searched location
+    const searchPoint = await geocode(location);
+
+    if (!searchPoint) {
+      // Nominatim couldn't resolve — fall back to text match on serviceAreas/baseAddress
+      const tokens = location.toLowerCase().split(/[\s,]+/).filter(t => t.length >= 3);
+      let fallback = instructors.filter(i => {
+        const hay = `${i.serviceAreas || ''} ${i.baseAddress || ''}`.toLowerCase();
+        return tokens.some(t => hay.includes(t));
+      });
+      if (languageFilter) {
+        const lf = languageFilter.toLowerCase();
+        fallback = fallback.filter(i => i.languages?.toLowerCase().includes(lf));
+      }
+      if (vehicleTypeFilter) {
+        const vf = vehicleTypeFilter.toUpperCase();
+        fallback = fallback.filter(i => i.vehicleTypes?.toUpperCase().includes(vf));
+      }
+      const total = fallback.length;
+      const paginated = fallback.slice((page - 1) * limit, page * limit);
+      return NextResponse.json({
+        instructors: format(paginated, null),
+        count: paginated.length,
+        total,
+        page,
+        totalPages: Math.ceil(total / limit),
+        geocodeFailed: true,
+        message: `Could not resolve "${location}" to coordinates — showing text matches`,
+      });
+    }
+
+    // 2. For each instructor geocode their base address, then check radius
+    const results: { instructor: typeof instructors[0]; distKm: number }[] = [];
+
+    await Promise.all(
+      instructors.map(async (i) => {
+        if (!i.baseAddress) return;
+        // Apply optional language/vehicleType filters before geocoding (cheap check first)
+        if (languageFilter) {
+          const lf = languageFilter.toLowerCase();
+          if (!i.languages?.toLowerCase().includes(lf)) return;
+        }
+        if (vehicleTypeFilter) {
+          const vf = vehicleTypeFilter.toUpperCase();
+          if (!i.vehicleTypes?.toUpperCase().includes(vf)) return;
+        }
+        const base = await geocode(i.baseAddress);
+        if (!base) return;
+        const radius = i.serviceRadiusKm ?? DEFAULT_RADIUS_KM;
+        const dist = distanceKm(searchPoint, base);
+        if (dist <= radius) {
+          results.push({ instructor: i, distKm: Math.round(dist * 10) / 10 });
+        }
+      })
+    );
+
+    // Sort closest first
+    results.sort((a, b) => a.distKm - b.distKm);
+
+    const total = results.length;
+    const paginated = results.slice((page - 1) * limit, page * limit);
+
+    return NextResponse.json({
+      instructors: paginated.map(({ instructor: i, distKm }) => ({
+        ...format([i], searchPoint)[0],
+        distance: distKm,
+      })),
+      count: paginated.length,
+      total,
+      page,
+      totalPages: Math.ceil(total / limit),
+      searchQuery: location,
+      searchPoint,
+    });
+  } catch (error) {
+    console.error('Instructor search error:', error);
+    return NextResponse.json({ error: 'Failed to search instructors' }, { status: 500 });
+  }
+}
+
+/** Shape instructors for the frontend */
+function format(
+  instructors: {
+    id: string; name: string; profileImage: string | null; carImage: string | null;
+    carMake: string | null; carModel: string | null; carYear: string | number | null;
+    hourlyRate: number; vehicleTypes: string | null; languages: string | null;
+    averageRating: number | null; totalReviews: number; bio: string | null;
+    serviceAreas: string | null; baseAddress: string | null; serviceRadiusKm: number | null;
+    lessonPackages: unknown; _count: { bookings: number };
+  }[],
+  _searchPoint: unknown
+) {
+  return instructors.map(i => ({
+    id: i.id,
+    name: i.name,
+    profileImage: i.profileImage,
+    carImage: i.carImage,
+    carMake: i.carMake,
+    carModel: i.carModel,
+    carYear: i.carYear,
+    hourlyRate: i.hourlyRate,
+    serviceAreas: i.serviceAreas,
+    baseAddress: i.baseAddress,
+    serviceRadiusKm: i.serviceRadiusKm ?? DEFAULT_RADIUS_KM,
+    vehicleTypes: i.vehicleTypes ? i.vehicleTypes.split(',').map((v: string) => v.trim()) : ['Manual', 'Automatic'],
+    languages: i.languages ? i.languages.split(',').map((l: string) => l.trim()) : ['English'],
+    averageRating: i.averageRating ?? 4.8,
+    totalReviews: i.totalReviews ?? 0,
+    totalBookings: i._count.bookings,
+    bio: i.bio || 'Experienced driving instructor',
+    distance: null as number | null,
+    offersTestPackage: !!(i.lessonPackages as any[])?.some((p: any) => p.isActive !== false),
+    testPackagePrice: null,
+    testPackageDuration: null,
+    testPackageIncludes: [],
+    lessonPackages: ((i.lessonPackages as any[]) || []).filter((p: any) => p.isActive !== false),
+  }));
+}
